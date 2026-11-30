@@ -1682,7 +1682,7 @@ class ExporterTest(unittest.TestCase):
             request.assert_called_once()
 
     def test_fast_online_confirmation_requires_traffic_growth(self):
-        def run(samples, step_bytes):
+        def run(samples, delta_bytes):
             panel = EXPORTER.PanelWorker({"name": "node-a"})
             with tempfile.TemporaryDirectory() as directory, \
                     mock.patch.object(EXPORTER, "telegram_request") as request, \
@@ -1699,14 +1699,16 @@ class ExporterTest(unittest.TestCase):
                         bot.process_online()
                     sample(0, False, 0)   # baseline
                     sample(1, False, 0)
-                    for index in range(2, 2 + samples):
-                        sample(index, True, (index - 1) * step_bytes)
+                    for index in range(2, 1 + samples):
+                        sample(index, True, 0)
+                    sample(1 + samples, True, delta_bytes)
                     return request.call_count
                 finally:
                     bot.db.close()
-        self.assertEqual(run(3, 500 * 1024), 0)    # 3 samples is too short
-        self.assertEqual(run(6, 50 * 1024), 0)     # 6 samples + 300 KiB (< 1 MiB) keeps waiting
-        self.assertEqual(run(6, 250 * 1024), 1)    # 6 samples + > 1 MiB notifies early
+        threshold = 10 * 1024 * 1024
+        self.assertEqual(run(3, threshold), 0)
+        self.assertEqual(run(6, threshold - 1), 0)
+        self.assertEqual(run(6, threshold), 1)
 
     def test_online_notification_omits_raw_access_log_inbound_tag(self):
         worker = EXPORTER.PanelWorker({"name": "node-a"})
