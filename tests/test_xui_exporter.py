@@ -2054,10 +2054,13 @@ class ExporterTest(unittest.TestCase):
 
     def test_fallback_confirmation_requires_minimum_traffic_and_shows_zero_bytes(self):
         panel = EXPORTER.PanelWorker({"name": "node-a"})
+        threshold = 10 * 1024 * 1024
+        initial_bytes = 4 * 1024
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(EXPORTER, "telegram_request") as request, \
                 mock.patch.object(EXPORTER.TelegramBot, "report_time", return_value="t"):
-            bot = EXPORTER.TelegramBot({"token": "bot-token", "allowed_user_ids": [42]}, [panel], directory)
+            bot = EXPORTER.TelegramBot({"token": "bot-token", "allowed_user_ids": [42],
+                                        "fast_confirmation_min_bytes": threshold + 1}, [panel], directory)
             try:
                 with bot.db:
                     bot.db.execute("INSERT INTO subscriptions VALUES (420,'shared')")
@@ -2069,14 +2072,14 @@ class ExporterTest(unittest.TestCase):
                     bot.process_online()
                 sample(0, False, 0)
                 sample(1, False, 0)
-                # 25 samples with only 4 KiB (< 50 KiB default): still suppressed
+                # The first online sample establishes the traffic baseline.
                 for idx in range(2, 27):
-                    sample(idx, True, 4 * 1024)
+                    sample(idx, True, initial_bytes)
+                sample(27, True, initial_bytes + threshold - 1)
                 self.assertEqual(request.call_count, 0)
-                # Once traffic reaches 60 KiB (>= 50 KiB), fallback confirms immediately
-                sample(27, True, 60 * 1024)
+                sample(28, True, initial_bytes + threshold)
                 self.assertEqual(request.call_count, 1)
-                self.assertIn("确认期流量：56.00 KiB", request.call_args.args[2]["text"])
+                self.assertIn("确认期流量：10.00 MiB", request.call_args.args[2]["text"])
                 # Zero-byte delta line is shown explicitly when min_bytes=0
                 text_zero = bot.online_notification_text({
                     "server": "node-a", "email": "alice", "group": "shared",
