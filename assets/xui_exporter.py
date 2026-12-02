@@ -811,11 +811,6 @@ class TelegramBot:
             ip_text = "🌐 最近记录 IP：暂无24小时内公网记录（来源为本机/内网转发）"
         else:
             ip_text = "🌐 最近记录 IP：暂无24小时内记录"
-        inbounds = self.inbound_names_for_item(item)
-        if len(inbounds) > 1:
-            inbound_text = "\n" + "\n".join(f"  • {inbound}" for inbound in inbounds)
-        else:
-            inbound_text = inbounds[0] if inbounds else "未找到配置关联"
         detail_lines = []
         if not test and item.get("first_seen_at"):
             first_dt = datetime.fromtimestamp(float(item["first_seen_at"]), timezone(timedelta(hours=8)))
@@ -826,8 +821,8 @@ class TelegramBot:
         title = "🧪 上线通知测试" if test else "🟢 客户端上线"
         status = "在线" if item.get("online") else "离线"
         suffix = f"\n\nℹ️ 测试样例，客户端当前状态：{status}。不会记录在线状态或通知冷却。" if test else ""
-        return (f"{title}\n\n👥 分组：{item['group']}\n👤 客户端：{item['email']}\n"
-                f"🖥 面板：{item['server']}\n🔗 关联入站：{inbound_text}\n{ip_text}\n\n"
+        return (f"{title}\n\n🗂️ 分组：{item['group']}\n🖥 面板：{item['server']}\n"
+                f"🏷️ 客户端：{item['email']}\n{ip_text}\n\n"
                 + "\n".join(detail_lines) + suffix)
 
     def send_online_notification(self, chat_id, notification, reply_markup=None):

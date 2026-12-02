@@ -283,7 +283,7 @@ class ExporterTest(unittest.TestCase):
             "shared": ["VLESS-main", "trojan-backup"],
         })
 
-    def test_worker_associates_online_notification_with_configured_inbounds(self):
+    def test_worker_collects_inbounds_and_sends_online_notification(self):
         panel = EXPORTER.PanelWorker({"name": "node-a", "url": "https://panel.example.com/panel/api/inbounds/list",
                                       "token_file": "/run/secrets/xui-node-a.token", "logs": False})
         inbound = {"id": 7, "remark": "VLESS-443", "port": 443, "protocol": "vless",
@@ -329,7 +329,9 @@ class ExporterTest(unittest.TestCase):
                     if timestamp < 1630:
                         send.assert_not_called()
                 message = send.call_args.args[2]["text"]
-                self.assertIn("👥 分组：shared\n👤 客户端：alice\n🖥 面板：node-a\n🔗 关联入站：VLESS-443", message)
+                self.assertIn("🗂️ 分组：shared\n🖥 面板：node-a\n🏷️ 客户端：alice\n🌐 最近记录 IP：", message)
+                self.assertNotIn("关联入站", message)
+                self.assertNotIn("VLESS-443", message)
                 self.assertNotIn("端口 443", message)
                 self.assertNotIn("/ vless", message)
                 self.assertIn("🌐 最近记录 IP：203.0.113.1", message)
@@ -397,8 +399,10 @@ class ExporterTest(unittest.TestCase):
                     EXPORTER.timezone.utc).isoformat()}
                 worker.client_inbounds = {item["email"]: ["main", "fallback"]}
                 text = bot.online_notification_text(item, test=True)
-                self.assertIn(f"👥 分组：Aurora\n👤 客户端：{item['email']}\n🖥 面板：node-a\n"
-                              "🔗 关联入站：\n  • main\n  • fallback\n🌐 最近记录 IP：", text)
+                self.assertIn(f"🗂️ 分组：Aurora\n🖥 面板：node-a\n🏷️ 客户端：{item['email']}\n"
+                              "🌐 最近记录 IP：", text)
+                self.assertNotIn("关联入站", text)
+                self.assertNotIn("fallback", text)
                 bot.send_online_notification(420, text)
                 payload = request.call_args.args[2]
                 entity, = json.loads(payload["entities"])
@@ -411,7 +415,7 @@ class ExporterTest(unittest.TestCase):
                 ip_log.return_value = None
                 worker.client_inbounds = {}
                 text = bot.online_notification_text(item)
-                self.assertIn("🔗 关联入站：未找到配置关联\n", text)
+                self.assertIn("🌐 最近记录 IP：暂无24小时内记录", text)
                 bot.send_online_notification(420, text)
                 payload = request.call_args.args[2]
                 self.assertNotIn("entities", payload)
@@ -446,8 +450,8 @@ class ExporterTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(EXPORTER, "telegram_request") as request:
             bot = EXPORTER.TelegramBot({"token": "bot-token"}, [], directory)
             try:
-                # A long inbound list puts the IP in a later chunk after emoji.
-                text = "🟢 客户端上线\n" + "  • 入站😀\n" * 500 + "🌐 最近记录 IP：203.0.113.1\n🕒 检测时间：test"
+                # Long text puts the IP in a later chunk after emoji.
+                text = "🟢 客户端上线\n" + "  • 明细😀\n" * 500 + "🌐 最近记录 IP：203.0.113.1\n🕒 检测时间：test"
                 bot.send_online_notification(420, text)
                 payloads = [call.args[2] for call in request.call_args_list]
                 self.assertGreater(len(payloads), 1)
