@@ -285,6 +285,11 @@
       animation: modalIn 0.16s ease-out;
     }
     .modal.modal-wide { max-width: 720px; }
+    #ip-address-dialog {
+      position: fixed; inset: 0; margin: auto; padding: 0;
+      max-width: min(420px, calc(100% - 32px)); color: var(--text);
+    }
+    #ip-address-dialog::backdrop { background: rgba(15, 23, 42, 0.35); }
     @keyframes modalIn {
       from { opacity: 0; transform: translateY(8px) scale(0.98); }
       to { opacity: 1; transform: translateY(0) scale(1); }
@@ -347,7 +352,7 @@
     .ip-drag-handle:active { cursor: grabbing; }
     .ip-item-val {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 13px; flex-shrink: 0; min-width: 142px;
+      font-size: 13px; min-width: 142px; overflow-wrap: anywhere;
     }
     .ip-note-input {
       flex: 1; min-width: 110px; padding: 5px 9px; font-size: 12.5px;
@@ -721,7 +726,7 @@
               <div style="flex:1;min-width:140px;"><input id="ip-single-note" placeholder="备注（可选，如 家里宽带）" maxlength="200"></div>
               <button type="button" class="secondary" id="ip-single-add-btn">+ 添加到列表</button>
             </div>
-            <div class="hint" style="margin-top:6px;">支持在下方直接编辑每个 IP 的备注，并通过拖拽 <code>⋮⋮</code> 或点击 <code>↑</code> <code>↓</code> 调整顺序。</div>
+            <div class="hint" style="margin-top:6px;">点击「编辑」可修改 IP 或 CIDR，备注可直接修改。拖拽 <code>⋮⋮</code> 或点击 <code>↑</code> <code>↓</code> 调整顺序。</div>
             <div class="ip-list" id="ip-group-list"></div>
           </div>
 
@@ -741,6 +746,20 @@
       </form>
     </div>
   </div>
+
+  <dialog id="ip-address-dialog" class="modal" aria-labelledby="ip-address-title">
+    <div class="modal-head"><h2 id="ip-address-title">编辑 IP / CIDR</h2></div>
+    <form>
+      <div class="modal-body">
+        <label for="ip-address-input">IP 或 CIDR</label>
+        <input id="ip-address-input" required spellcheck="false" autocapitalize="off" autofocus>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="secondary" id="ip-address-cancel-btn">取消</button>
+        <button type="submit">确定</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- 弹窗 3：受监控服务器（二级操作菜单） -->
   <div id="modal-ssh-server" class="modal-backdrop hidden">
@@ -1289,6 +1308,37 @@
       renderGroupIpList();
     }
 
+    function openGroupIpEditor(item, cidrLabel) {
+      const dialog = document.getElementById("ip-address-dialog");
+      const input = document.getElementById("ip-address-input");
+      input.value = item.cidr;
+      input.setCustomValidity("");
+      input.oninput = () => input.setCustomValidity("");
+      document.getElementById("ip-address-cancel-btn").onclick = () => dialog.close();
+      dialog.onkeydown = e => {
+        if (e.key === "Escape") e.stopPropagation();
+      };
+      dialog.querySelector("form").onsubmit = e => {
+        e.preventDefault();
+        const value = input.value.trim();
+        if (value === item.cidr) {
+          dialog.close();
+          return;
+        }
+        const cidr = normalizeIpOrCidr(value);
+        if (!cidr || editingGroupIps.some(other => other !== item && normalizeIpOrCidr(other.cidr) === cidr)) {
+          input.setCustomValidity(cidr ? "此 IP 或 CIDR 已在组内" : "请输入 IP 或 CIDR");
+          input.reportValidity();
+          return;
+        }
+        item.cidr = cidr;
+        cidrLabel.textContent = cidr;
+        dialog.close();
+      };
+      dialog.showModal();
+      input.select();
+    }
+
     function renderGroupIpList() {
       const box = document.getElementById("ip-group-list");
       box.replaceChildren();
@@ -1347,6 +1397,10 @@
         downBtn.disabled = idx === editingGroupIps.length - 1;
         downBtn.onclick = () => moveGroupIp(idx, idx + 1);
 
+        const cidrLabel = el("span", { className: "ip-item-val", text: item.cidr });
+        const editBtn = el("button", { type: "button", className: "sm secondary", text: "编辑" });
+        editBtn.onclick = () => openGroupIpEditor(item, cidrLabel);
+
         const delBtn = el("button", { type: "button", className: "sm danger", text: "删除" });
         delBtn.onclick = () => {
           editingGroupIps.splice(idx, 1);
@@ -1355,10 +1409,10 @@
 
         row.appendChild(el("div", { className: "ip-item-main" }, [
           handle,
-          el("span", { className: "ip-item-val", text: item.cidr }),
+          cidrLabel,
           noteInput
         ]));
-        row.appendChild(el("div", { className: "ip-item-actions" }, [upBtn, downBtn, delBtn]));
+        row.appendChild(el("div", { className: "ip-item-actions" }, [upBtn, downBtn, editBtn, delBtn]));
         box.appendChild(row);
       });
     }
