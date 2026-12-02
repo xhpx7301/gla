@@ -24,32 +24,45 @@ SPEC.loader.exec_module(EXPORTER)
 
 
 class ExporterTest(unittest.TestCase):
-    def test_security_pushplus_posts_json_and_checks_the_api_code(self):
+    def test_security_wecom_refreshes_rejected_token_and_reuses_new_token(self):
         with tempfile.TemporaryDirectory() as directory:
-            config = pathlib.Path(directory) / "pushplus.json"
-            config.write_text('{"token":"test-token","option":"wecom-test"}', encoding="utf-8")
-            with mock.patch.object(EXPORTER, "SECURITY_PUSHPLUS_CONFIG_FILE", config), \
-                    mock.patch.object(EXPORTER.urllib.request, "urlopen") as urlopen:
-                response = urlopen.return_value.__enter__.return_value
-                response.read.side_effect = [b'{"code":200}', b'{"code":903}']
-                self.assertTrue(EXPORTER.send_security_pushplus_message("SSH 测试", "来源 <未知>\n下一行"))
-                request = urlopen.call_args.args[0]
-                self.assertEqual(request.full_url, "https://www.pushplus.plus/send")
-                self.assertEqual(request.get_method(), "POST")
-                self.assertEqual(json.loads(request.data), {
-                    "token": "test-token", "title": "SSH 测试", "content": "来源 &lt;未知&gt;<br>下一行",
-                    "channel": "cp", "option": "wecom-test",
-                })
-                self.assertFalse(EXPORTER.send_security_pushplus_message("SSH 测试", "正文"))
+            config = pathlib.Path(directory) / "wecom.json"
+            config.write_text(json.dumps({"corp_id": "test-corp", "agent_id": 1000001,
+                                          "secret": "test-secret", "proxy_base": "https://proxy.example/cgi-bin/"}),
+                              encoding="utf-8")
+            with mock.patch.object(EXPORTER, "SECURITY_WECOM_CONFIG_FILE", config), \
+                    mock.patch.object(EXPORTER, "_WECOM_TOKENS", {}), \
+                    mock.patch.object(EXPORTER.urllib.request, "build_opener") as opener:
+                request_open = opener.return_value.open
+                response = request_open.return_value.__enter__.return_value
+                response.read.side_effect = [
+                    b'{"errcode":0,"access_token":"expired-token","expires_in":7200}', b'{"errcode":42001}',
+                    b'{"errcode":0,"access_token":"new-token","expires_in":7200}', b'{"errcode":0}',
+                    b'{"errcode":0,"invaliduser":"missing-user"}',
+                ]
+                text = "SSH 测试\n来源 <未知>\n" + "时间" * 500
+                self.assertTrue(EXPORTER.send_security_wecom_message(text))
+                self.assertFalse(EXPORTER.send_security_wecom_message("DDoS 测试"))
+                self.assertEqual(request_open.call_count, 5)
+                requests = [call.args[0] for call in request_open.call_args_list]
+                self.assertEqual(requests[0].get_method(), "GET")
+                self.assertEqual(requests[0].full_url.split("?")[0], "https://proxy.example/cgi-bin/gettoken")
+                self.assertEqual(requests[3].get_method(), "POST")
+                self.assertEqual(requests[3].full_url, "https://proxy.example/cgi-bin/message/send?access_token=new-token")
+                payload = json.loads(requests[3].data)
+                self.assertEqual((payload["agentid"], payload["touser"], payload["msgtype"]), (1000001, "@all", "text"))
+                content = payload["text"]["content"]
+                self.assertTrue(content.startswith("SSH 测试\n来源 <未知>\n"))
+                self.assertLessEqual(len(content.encode("utf-8")), 2048)
 
     def test_security_alert_attempts_both_channels(self):
         for telegram_ok in (True, False):
             with self.subTest(telegram_ok=telegram_ok), \
                     mock.patch.object(EXPORTER, "send_security_telegram_message", return_value=telegram_ok) as telegram, \
-                    mock.patch.object(EXPORTER, "send_security_pushplus_message", return_value=not telegram_ok) as pushplus:
+                    mock.patch.object(EXPORTER, "send_security_wecom_message", return_value=not telegram_ok) as wecom:
                 self.assertTrue(EXPORTER.send_security_alert("DDoS 测试\n\n正文"))
                 telegram.assert_called_once_with("DDoS 测试\n\n正文")
-                pushplus.assert_called_once_with("GLA · DDoS 测试", "正文")
+                wecom.assert_called_once_with("GLA · DDoS 测试\n\n正文")
 
     def test_connection_diagnostics_classify_errors_without_exposing_secrets(self):
         private = "https://private.example/secret-path?token=secret-token"

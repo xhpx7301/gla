@@ -115,15 +115,15 @@ Xray 来源 IP 的“连接次数”和 3x-ui 的“流量字节数”是两种�
 - DDoS 告警与节点失联告警由中心端直查 VictoriaMetrics 评估，与 SSH 登录告警共用同一个安全告警 Telegram Bot，支持全局与单节点独立阈值配置。
 - 卸载：`bash <(curl -fsSL https://raw.githubusercontent.com/xhpx7301/gla/main/install-host-metrics-agent.sh) uninstall`。
 
-### PushPlus 安全告警
+### 企业微信自建应用安全告警
 
-在中心端部署目录的 `secrets/security-pushplus.json` 中设置 `token` 和 `option` 两个字段，文件权限设为 `0600`。`token` 填 PushPlus Token，`option` 填已配置的企业微信应用编码。中心端会使用 `cp` 渠道发送陌生来源 SSH 登录、DDoS 异常、节点失联和相应的恢复通知。Telegram 和 PushPlus 分别尝试投递，任一渠道接受后使用原有的告警冷却规则。配置在发送时读取。
+在中心端部署目录的 `secrets/security-wecom.json` 中设置 `corp_id`、`agent_id` 和 `secret`，文件权限设为 `0600`。可在 `proxy_base` 中指定 HTTPS API 代理，`to_user` 默认为 `@all`，表示应用可见范围内的全部成员。中心端用自建应用的文本消息发送陌生来源 SSH 登录、DDoS 异常、节点失联和相应的恢复通知。Telegram 和企业微信分别尝试发送，任一渠道成功后使用原有的告警冷却规则。配置在发送时读取。
 
-在中心端执行以下命令分别测试 SSH 和 DDoS 的 PushPlus 通道。
+在中心端执行以下命令分别测试两类企业微信告警。
 
 ```bash
-docker exec gla-xui-exporter python3 /app/xui_exporter.py pushplus-test ssh
-docker exec gla-xui-exporter python3 /app/xui_exporter.py pushplus-test ddos
+docker exec gla-xui-exporter python3 /app/xui_exporter.py wecom-test ssh
+docker exec gla-xui-exporter python3 /app/xui_exporter.py wecom-test ddos
 ```
 
 ## Web 配置台

@@ -11,7 +11,6 @@ import hmac
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
-import html
 import ipaddress
 import json
 import math
@@ -32,6 +31,7 @@ import urllib.parse
 import urllib.error
 import urllib.request
 from urllib.parse import quote
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -48,7 +48,7 @@ LOKI_URL = os.environ.get("XUI_LOKI_URL", "http://alloy:3500/loki/api/v1/push")
 VICTORIAMETRICS_URL = os.environ.get("XUI_VICTORIAMETRICS_URL", "http://victoriametrics:8428").rstrip("/")
 TELEGRAM_CONFIG_FILE = os.environ.get("XUI_TELEGRAM_CONFIG_FILE", "/run/secrets/telegram-config.json")
 SSH_TELEGRAM_CONFIG_FILE = os.environ.get("XUI_SSH_TELEGRAM_CONFIG_FILE", "/run/secrets/ssh-telegram-config.json")
-SECURITY_PUSHPLUS_CONFIG_FILE = os.environ.get("XUI_SECURITY_PUSHPLUS_CONFIG_FILE", "/run/secrets/security-pushplus.json")
+SECURITY_WECOM_CONFIG_FILE = os.environ.get("XUI_SECURITY_WECOM_CONFIG_FILE", "/run/secrets/security-wecom.json")
 SSH_LOGIN_CONFIG_FILE = os.environ.get("XUI_SSH_LOGIN_CONFIG_FILE", "/run/secrets/ssh-login-config.json")
 DDOS_ALERT_CONFIG_FILE = os.environ.get("XUI_DDOS_ALERT_CONFIG_FILE", "/run/secrets/ddos-alert-config.json")
 WEB_ADMIN_CONFIG_FILE = os.environ.get("XUI_WEB_ADMIN_CONFIG_FILE", "/run/secrets/web-admin.json")
@@ -2907,49 +2907,109 @@ def send_security_telegram_message(text):
     return delivered
 
 
-def send_security_pushplus_message(title, content):
+# Cache access tokens and serialize refreshes across concurrent SSH and DDoS alerts.
+_WECOM_TOKENS = {}
+_WECOM_TOKEN_LOCK = threading.Lock()
+_WECOM_TOKEN_ERRORS = {40014, 41001, 42001}
+
+
+class _WeComNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _wecom_request(base, endpoint, params, payload=None):
+    url = f"{base}/cgi-bin/{endpoint}?{urllib.parse.urlencode(params)}"
+    data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     try:
-        config = json.loads(Path(SECURITY_PUSHPLUS_CONFIG_FILE).read_text(encoding="utf-8"))
+        with urllib.request.build_opener(_WeComNoRedirect()).open(request, timeout=8) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raise ValueError(f"{endpoint} 返回 HTTP {error.code}") from None
+    except (OSError, ValueError, HTTPException) as error:
+        raise ValueError(f"{endpoint} 请求失败（{error_kind(error)}）") from None
+    if not isinstance(body, dict) or type(body.get("errcode")) is not int:
+        raise ValueError(f"{endpoint} 响应无效")
+    return body
+
+
+def _wecom_access_token(base, corp_id, secret, rejected_token=None):
+    key = (base, corp_id, hashlib.sha256(secret.encode()).digest())
+    with _WECOM_TOKEN_LOCK:
+        token, expires_at = _WECOM_TOKENS.get(key, (None, 0))
+        if token and token != rejected_token and time.monotonic() < expires_at:
+            return token
+        _WECOM_TOKENS.pop(key, None)
+        body = _wecom_request(base, "gettoken", {"corpid": corp_id, "corpsecret": secret})
+        if body["errcode"] != 0:
+            raise ValueError(f"gettoken 返回 errcode={body['errcode']}")
+        token, ttl = body.get("access_token"), body.get("expires_in")
+        if not isinstance(token, str) or not token or type(ttl) is not int or ttl <= 0:
+            raise ValueError("gettoken 响应缺少有效令牌或有效期")
+        _WECOM_TOKENS[key] = (token, time.monotonic() + ttl - min(200, ttl // 2))
+        return token
+
+
+def send_security_wecom_message(text):
+    try:
+        config = json.loads(Path(SECURITY_WECOM_CONFIG_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
-    except (OSError, ValueError) as error:
-        print(f"读取安全告警 PushPlus 配置失败 ({error_kind(error)})", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        print("无法读取企业微信安全告警配置", file=sys.stderr, flush=True)
         return False
-    if (not isinstance(config, dict) or not isinstance(config.get("token"), str) or not config["token"].strip()
-            or not isinstance(config.get("option"), str) or not config["option"].strip()):
-        print("安全告警 PushPlus 配置缺少 token 或 option", file=sys.stderr, flush=True)
-        return False
-    req = urllib.request.Request(
-        "https://www.pushplus.plus/send",
-        data=json.dumps({"token": config["token"].strip(), "title": title,
-                         "content": html.escape(content).replace("\n", "<br>"),
-                         "channel": "cp", "option": config["option"].strip()}, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST",
-    )
+
     try:
-        with urllib.request.urlopen(req, timeout=5) as response:
-            body = json.loads(response.read())
-    except (OSError, ValueError) as error:
-        print(f"安全告警 PushPlus 请求失败 ({error_kind(error)})", file=sys.stderr, flush=True)
-        return False
-    code = body.get("code") if isinstance(body, dict) else None
-    if code == 200:
-        return True
-    print(f"安全告警 PushPlus 请求失败（{f'code={code}' if type(code) is int else '响应无效'}）",
-          file=sys.stderr, flush=True)
+        if not isinstance(config, dict):
+            raise ValueError("配置必须是 JSON 对象")
+        corp_id = config.get("corp_id", "")
+        secret = config.get("secret", "")
+        agent_id = str(config.get("agent_id", ""))
+        recipient = config.get("to_user", "@all")
+        base = config.get("proxy_base") or "https://qyapi.weixin.qq.com"
+        if (not all(isinstance(value, str) and value.strip() for value in (corp_id, secret, recipient, base))
+                or not re.fullmatch(r"[0-9]{1,12}", agent_id) or int(agent_id) <= 0):
+            raise ValueError("请检查企业 ID、应用 ID、Secret 和接收成员配置")
+        try:
+            parts = urllib.parse.urlsplit(base.strip())
+            valid_base = parts.scheme == "https" and parts.hostname and not (parts.username or parts.password or parts.query or parts.fragment)
+        except ValueError:
+            valid_base = False
+        if not valid_base:
+            raise ValueError("API 代理必须使用 HTTPS，且地址不能含凭据、查询参数或片段")
+        base = base.strip().rstrip("/").removesuffix("/cgi-bin")
+        raw = text.encode("utf-8")
+        if len(raw) > 2048:
+            text = raw[:2045].decode("utf-8", "ignore") + "..."
+        payload = {"touser": recipient.strip(), "agentid": int(agent_id), "msgtype": "text",
+                   "text": {"content": text}, "safe": 0}
+        token = None
+        for attempt in range(2):
+            token = _wecom_access_token(base, corp_id.strip(), secret.strip(), rejected_token=token)
+            body = _wecom_request(base, "message/send", {"access_token": token}, payload)
+            code = body["errcode"]
+            if code in _WECOM_TOKEN_ERRORS and attempt == 0:
+                continue
+            if code != 0:
+                raise ValueError(f"message/send 返回 errcode={code}")
+            if any(body.get(key) for key in ("invaliduser", "invalidparty", "invalidtag", "unlicenseduser")):
+                raise ValueError("部分接收成员无效或无许可")
+            return True
+    except ValueError as error:
+        print(f"企业微信安全告警发送失败（{error}）", file=sys.stderr, flush=True)
     return False
 
 
 def send_security_alert(text):
     telegram_delivered = send_security_telegram_message(text)
-    title, _, content = text.partition("\n")
-    pushplus_accepted = send_security_pushplus_message(f"GLA · {title}", content.lstrip("\n"))
-    return telegram_delivered or pushplus_accepted
+    wecom_delivered = send_security_wecom_message(f"GLA · {text}")
+    return telegram_delivered or wecom_delivered
 
 
 def notify_ssh_login(record):
     config = security_telegram_config()
-    if not config and not Path(SECURITY_PUSHPLUS_CONFIG_FILE).is_file():
+    if not config and not Path(SECURITY_WECOM_CONFIG_FILE).is_file():
         return
     key = (record["server"], record["source_ip"], record["user"])
     cooldown = _ssh_login_cooldown(config or {})
@@ -3578,15 +3638,15 @@ def ddos_alert_cli(argv):
         print("DDoS 测试消息已发送")
 
 
-def security_pushplus_test_cli(argv):
-    parser = argparse.ArgumentParser(description="发送 PushPlus 安全告警测试")
+def security_wecom_test_cli(argv):
+    parser = argparse.ArgumentParser(description="发送企业微信安全告警测试")
     parser.add_argument("kind", choices=("ssh", "ddos"))
     args = parser.parse_args(argv)
     label = "SSH 登录告警" if args.kind == "ssh" else "DDoS 告警"
-    accepted = send_security_pushplus_message(
-        f"GLA · {label}测试", f"这是一条测试消息。\n中心节点：{SERVER_NAME}\n时间：{_format_utc8(time.time())}",
+    accepted = send_security_wecom_message(
+        f"GLA · {label}测试\n\n这是一条测试消息。\n中心节点：{SERVER_NAME}\n时间：{_format_utc8(time.time())}",
     )
-    print("PushPlus 已受理测试消息" if accepted else "PushPlus 测试失败，请检查安全告警配置和错误日志")
+    print("企业微信应用已发送测试消息" if accepted else "企业微信测试失败，请检查安全告警配置和错误日志")
     if not accepted:
         raise SystemExit(1)
 
@@ -4305,8 +4365,8 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "ddos-alert":
         ddos_alert_cli(sys.argv[2:])
         return
-    if len(sys.argv) > 1 and sys.argv[1] == "pushplus-test":
-        security_pushplus_test_cli(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "wecom-test":
+        security_wecom_test_cli(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "web-admin":
         web_admin_cli(sys.argv[2:])
