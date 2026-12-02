@@ -375,6 +375,29 @@ class ExporterTest(unittest.TestCase):
             finally:
                 bot.db.close()
 
+    def test_online_ip_attribution_matches_panel_client_and_address(self):
+        workers = [EXPORTER.PanelWorker({"name": name}) for name in ("DataWave", "other-panel")]
+        item = {"server": "DataWave", "email": "AuroraD-HKT-DW", "group": "Aurora Dawn"}
+        record = {"ip": "10.91.0.1", "time": EXPORTER.datetime.now(EXPORTER.timezone.utc).isoformat()}
+        fallback = ("归属地未知", "网络组织未知")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(EXPORTER.PanelWorker, "last_ip_for_client", return_value=record) as ip_log, \
+                mock.patch.object(EXPORTER, "ip_attribution", return_value=fallback) as attribution:
+            bot = EXPORTER.TelegramBot({"token": "bot-token"}, workers, directory)
+            try:
+                text = bot.online_notification_text(item)
+                self.assertIn("🌐 最近记录 IP：10.91.0.1\n📍 归属地：香港\n🏢 网络组织：HKT香港电讯", text)
+                attribution.assert_not_called()
+                for context in ({"email": "another-client"}, {"server": "other-panel"}):
+                    with self.subTest(context=context):
+                        self.assertIn("📍 归属地：归属地未知\n🏢 网络组织：网络组织未知",
+                                      bot.online_notification_text(item | context))
+                ip_log.return_value = record | {"ip": "10.91.0.2"}
+                self.assertIn("📍 归属地：归属地未知\n🏢 网络组织：网络组织未知",
+                              bot.online_notification_text(item))
+            finally:
+                bot.db.close()
+
     def test_notification_ip_entity_survives_message_splitting(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(EXPORTER, "telegram_request") as request:
             bot = EXPORTER.TelegramBot({"token": "bot-token"}, [], directory)

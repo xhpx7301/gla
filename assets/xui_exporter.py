@@ -798,7 +798,8 @@ class TelegramBot:
                        if worker.panel["name"] == item["server"]), None)
         ip_record = recent_ip_record(worker.last_ip_for_client(item["email"])) if worker else None
         if ip_record:
-            location, network = ip_attribution(ip_record["ip"])
+            attribution_key = (item["server"], item["email"], ip_record["ip"])
+            location, network = ONLINE_IP_ATTRIBUTION_OVERRIDES.get(attribution_key) or ip_attribution(ip_record["ip"])
             network_label = "运营商" if network in {"中国电信", "中国联通", "中国移动"} else "网络组织"
             ip_text = (f"🌐 最近记录 IP：{ip_record['ip']}\n"
                        f"📍 归属地：{location}\n🏢 {network_label}：{network}")
@@ -1633,6 +1634,10 @@ def mmdb_record(path, address):
 # User-confirmed corrections apply only to these exact IP addresses.
 IP_ATTRIBUTION_OVERRIDES = {
     "2404:3881:10d:1000::6440:f22": ("香港", "V6VPS"),
+}
+# The same private address can represent different sources on other panels.
+ONLINE_IP_ATTRIBUTION_OVERRIDES = {
+    ("DataWave", "AuroraD-HKT-DW", "10.91.0.1"): ("香港", "HKT香港电讯"),
 }
 NETWORK_ORGANIZATION_NAMES_ZH = {
     "lucidacloud limited": "野草云",
