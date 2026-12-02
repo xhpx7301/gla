@@ -56,13 +56,17 @@ class ExporterTest(unittest.TestCase):
                 self.assertLessEqual(len(content.encode("utf-8")), 2048)
 
     def test_security_alert_attempts_both_channels(self):
-        for telegram_ok in (True, False):
-            with self.subTest(telegram_ok=telegram_ok), \
+        for telegram_ok, icon, title in (
+            (True, "🚨", "陌生 IP SSH 登录"),
+            (False, "✅", "DDoS / 流量异常已恢复"),
+        ):
+            text = f"{icon} {title}\n\n🖥 服务器：sample-node"
+            with self.subTest(telegram_ok=telegram_ok, title=title), \
                     mock.patch.object(EXPORTER, "send_security_telegram_message", return_value=telegram_ok) as telegram, \
                     mock.patch.object(EXPORTER, "send_security_wecom_message", return_value=not telegram_ok) as wecom:
-                self.assertTrue(EXPORTER.send_security_alert("DDoS 测试\n\n正文"))
-                telegram.assert_called_once_with("DDoS 测试\n\n正文")
-                wecom.assert_called_once_with("GLA · DDoS 测试\n\n正文")
+                self.assertTrue(EXPORTER.send_security_alert(text))
+                telegram.assert_called_once_with(text)
+                wecom.assert_called_once_with(f"{icon} GLA · {title}\n\n🖥 服务器：sample-node")
 
     def test_connection_diagnostics_classify_errors_without_exposing_secrets(self):
         private = "https://private.example/secret-path?token=secret-token"

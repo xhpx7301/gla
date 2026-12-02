@@ -3003,7 +3003,10 @@ def send_security_wecom_message(text):
 
 def send_security_alert(text):
     telegram_delivered = send_security_telegram_message(text)
-    wecom_delivered = send_security_wecom_message(f"GLA · {text}")
+    icon, _, message = text.partition(" ")
+    if icon not in ("🚨", "✅"):
+        icon, message = "🔔", text
+    wecom_delivered = send_security_wecom_message(f"{icon} GLA · {message}")
     return telegram_delivered or wecom_delivered
 
 
@@ -3644,7 +3647,7 @@ def security_wecom_test_cli(argv):
     args = parser.parse_args(argv)
     label = "SSH 登录告警" if args.kind == "ssh" else "DDoS 告警"
     accepted = send_security_wecom_message(
-        f"GLA · {label}测试\n\n这是一条测试消息。\n中心节点：{SERVER_NAME}\n时间：{_format_utc8(time.time())}",
+        f"🧪 GLA · {label}测试\n\n这是一条测试消息。\n🖥️ 中心节点：{SERVER_NAME}\n🕒 时间：{_format_utc8(time.time())}",
     )
     print("企业微信应用已发送测试消息" if accepted else "企业微信测试失败，请检查安全告警配置和错误日志")
     if not accepted:
