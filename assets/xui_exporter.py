@@ -11,6 +11,7 @@ import hmac
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import ipaddress
 import json
 import math
@@ -47,6 +48,7 @@ LOKI_URL = os.environ.get("XUI_LOKI_URL", "http://alloy:3500/loki/api/v1/push")
 VICTORIAMETRICS_URL = os.environ.get("XUI_VICTORIAMETRICS_URL", "http://victoriametrics:8428").rstrip("/")
 TELEGRAM_CONFIG_FILE = os.environ.get("XUI_TELEGRAM_CONFIG_FILE", "/run/secrets/telegram-config.json")
 SSH_TELEGRAM_CONFIG_FILE = os.environ.get("XUI_SSH_TELEGRAM_CONFIG_FILE", "/run/secrets/ssh-telegram-config.json")
+SECURITY_PUSHPLUS_CONFIG_FILE = os.environ.get("XUI_SECURITY_PUSHPLUS_CONFIG_FILE", "/run/secrets/security-pushplus.json")
 SSH_LOGIN_CONFIG_FILE = os.environ.get("XUI_SSH_LOGIN_CONFIG_FILE", "/run/secrets/ssh-login-config.json")
 DDOS_ALERT_CONFIG_FILE = os.environ.get("XUI_DDOS_ALERT_CONFIG_FILE", "/run/secrets/ddos-alert-config.json")
 WEB_ADMIN_CONFIG_FILE = os.environ.get("XUI_WEB_ADMIN_CONFIG_FILE", "/run/secrets/web-admin.json")
@@ -2879,13 +2881,17 @@ def load_ssh_login_server_statuses():
             db.close()
 
 
-def send_security_telegram_message(text):
-    """Send an alert message via the shared SSH/security Telegram Bot."""
+def security_telegram_config():
     try:
-        config = telegram_config(SSH_TELEGRAM_CONFIG_FILE)
+        return telegram_config(SSH_TELEGRAM_CONFIG_FILE)
     except ERRORS as error:
         print(f"读取安全告警 Bot 配置失败 ({error_kind(error)})", file=sys.stderr, flush=True)
-        return False
+        return None
+
+
+def send_security_telegram_message(text):
+    """Send an alert message via the shared SSH/security Telegram Bot."""
+    config = security_telegram_config()
     if not config:
         return False
     chats = sorted(set(config.get("allowed_chat_ids", []) + config.get("allowed_user_ids", [])))
@@ -2901,15 +2907,52 @@ def send_security_telegram_message(text):
     return delivered
 
 
+def send_security_pushplus_message(title, content):
+    try:
+        config = json.loads(Path(SECURITY_PUSHPLUS_CONFIG_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as error:
+        print(f"读取安全告警 PushPlus 配置失败 ({error_kind(error)})", file=sys.stderr, flush=True)
+        return False
+    if (not isinstance(config, dict) or not isinstance(config.get("token"), str) or not config["token"].strip()
+            or not isinstance(config.get("option"), str) or not config["option"].strip()):
+        print("安全告警 PushPlus 配置缺少 token 或 option", file=sys.stderr, flush=True)
+        return False
+    req = urllib.request.Request(
+        "https://www.pushplus.plus/send",
+        data=json.dumps({"token": config["token"].strip(), "title": title,
+                         "content": html.escape(content).replace("\n", "<br>"),
+                         "channel": "cp", "option": config["option"].strip()}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as response:
+            body = json.loads(response.read())
+    except (OSError, ValueError) as error:
+        print(f"安全告警 PushPlus 请求失败 ({error_kind(error)})", file=sys.stderr, flush=True)
+        return False
+    code = body.get("code") if isinstance(body, dict) else None
+    if code == 200:
+        return True
+    print(f"安全告警 PushPlus 请求失败（{f'code={code}' if type(code) is int else '响应无效'}）",
+          file=sys.stderr, flush=True)
+    return False
+
+
+def send_security_alert(text):
+    telegram_delivered = send_security_telegram_message(text)
+    title, _, content = text.partition("\n")
+    pushplus_accepted = send_security_pushplus_message(f"GLA · {title}", content.lstrip("\n"))
+    return telegram_delivered or pushplus_accepted
+
+
 def notify_ssh_login(record):
-    config = telegram_config(SSH_TELEGRAM_CONFIG_FILE)
-    if not config:
-        return
-    chats = sorted(set(config.get("allowed_chat_ids", []) + config.get("allowed_user_ids", [])))
-    if not chats:
+    config = security_telegram_config()
+    if not config and not Path(SECURITY_PUSHPLUS_CONFIG_FILE).is_file():
         return
     key = (record["server"], record["source_ip"], record["user"])
-    cooldown = _ssh_login_cooldown(config)
+    cooldown = _ssh_login_cooldown(config or {})
     with _SSH_LOGIN_NOTIFY_LOCK:
         if key in _SSH_LOGIN_IN_FLIGHT or not _ssh_login_is_allowed_locked(record, cooldown):
             return
@@ -2925,7 +2968,7 @@ def notify_ssh_login(record):
                 f"🏢 网络：{record['network']}\n"
                 f"🔐 认证方式：{record['auth_method']}\n"
                 f"🕒 时间：{datetime.now(timezone(timedelta(hours=8))):%Y-%m-%d %H:%M:%S}（UTC+8）")
-        delivered = send_security_telegram_message(text)
+        delivered = send_security_alert(text)
     finally:
         with _SSH_LOGIN_NOTIFY_LOCK:
             if delivered:
@@ -3441,7 +3484,7 @@ class DdosMonitor:
                 db.close()
 
         for server, kind, summary, text, cooldown_col in notifications:
-            delivered = send_security_telegram_message(text)
+            delivered = send_security_alert(text)
             with self.lock:
                 db = self._connect()
                 try:
@@ -3533,6 +3576,19 @@ def ddos_alert_cli(argv):
         if not send_security_telegram_message(text):
             raise RuntimeError("DDoS 测试消息发送失败，请检查 Bot Token、用户 ID 及是否已点击 Start")
         print("DDoS 测试消息已发送")
+
+
+def security_pushplus_test_cli(argv):
+    parser = argparse.ArgumentParser(description="发送 PushPlus 安全告警测试")
+    parser.add_argument("kind", choices=("ssh", "ddos"))
+    args = parser.parse_args(argv)
+    label = "SSH 登录告警" if args.kind == "ssh" else "DDoS 告警"
+    accepted = send_security_pushplus_message(
+        f"GLA · {label}测试", f"这是一条测试消息。\n中心节点：{SERVER_NAME}\n时间：{_format_utc8(time.time())}",
+    )
+    print("PushPlus 已受理测试消息" if accepted else "PushPlus 测试失败，请检查安全告警配置和错误日志")
+    if not accepted:
+        raise SystemExit(1)
 
 
 def panels_cli(argv):
@@ -4248,6 +4304,9 @@ def main():
         return
     if len(sys.argv) > 1 and sys.argv[1] == "ddos-alert":
         ddos_alert_cli(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "pushplus-test":
+        security_pushplus_test_cli(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "web-admin":
         web_admin_cli(sys.argv[2:])

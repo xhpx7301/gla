@@ -24,6 +24,33 @@ SPEC.loader.exec_module(EXPORTER)
 
 
 class ExporterTest(unittest.TestCase):
+    def test_security_pushplus_posts_json_and_checks_the_api_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = pathlib.Path(directory) / "pushplus.json"
+            config.write_text('{"token":"test-token","option":"wecom-test"}', encoding="utf-8")
+            with mock.patch.object(EXPORTER, "SECURITY_PUSHPLUS_CONFIG_FILE", config), \
+                    mock.patch.object(EXPORTER.urllib.request, "urlopen") as urlopen:
+                response = urlopen.return_value.__enter__.return_value
+                response.read.side_effect = [b'{"code":200}', b'{"code":903}']
+                self.assertTrue(EXPORTER.send_security_pushplus_message("SSH 测试", "来源 <未知>\n下一行"))
+                request = urlopen.call_args.args[0]
+                self.assertEqual(request.full_url, "https://www.pushplus.plus/send")
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(json.loads(request.data), {
+                    "token": "test-token", "title": "SSH 测试", "content": "来源 &lt;未知&gt;<br>下一行",
+                    "channel": "cp", "option": "wecom-test",
+                })
+                self.assertFalse(EXPORTER.send_security_pushplus_message("SSH 测试", "正文"))
+
+    def test_security_alert_attempts_both_channels(self):
+        for telegram_ok in (True, False):
+            with self.subTest(telegram_ok=telegram_ok), \
+                    mock.patch.object(EXPORTER, "send_security_telegram_message", return_value=telegram_ok) as telegram, \
+                    mock.patch.object(EXPORTER, "send_security_pushplus_message", return_value=not telegram_ok) as pushplus:
+                self.assertTrue(EXPORTER.send_security_alert("DDoS 测试\n\n正文"))
+                telegram.assert_called_once_with("DDoS 测试\n\n正文")
+                pushplus.assert_called_once_with("GLA · DDoS 测试", "正文")
+
     def test_connection_diagnostics_classify_errors_without_exposing_secrets(self):
         private = "https://private.example/secret-path?token=secret-token"
         cases = [(socket.gaierror(socket.EAI_NONAME, private), "DNS 解析失败"),
