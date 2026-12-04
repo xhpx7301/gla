@@ -859,6 +859,7 @@ class ExporterTest(unittest.TestCase):
                 commands = json.loads(command_call.args[2]["commands"])
                 self.assertEqual(commands[0], {"command": "start", "description": "显示主菜单"})
                 command_names = [command["command"] for command in commands]
+                self.assertEqual(command_names.index("groups"), command_names.index("traffic_panels") + 1)
                 traffic_notify_index = command_names.index("traffic_notify")
                 self.assertEqual(command_names[traffic_notify_index + 1:traffic_notify_index + 5],
                                  ["help", "commands", "status", "id"])

@@ -394,10 +394,10 @@ class TelegramBot:
     }
     COMMANDS = [
         {"command": "start", "description": "显示主菜单"},
-        {"command": "groups", "description": "查看客户端分组"},
         {"command": "online", "description": "查看在线客户端"},
         {"command": "traffic", "description": "查看分组累计流量"},
         {"command": "traffic_panels", "description": "查看分组各面板累计流量"},
+        {"command": "groups", "description": "查看客户端分组"},
         {"command": "online_notify", "description": "管理上线通知"},
         {"command": "watch", "description": "订阅分组上线通知"},
         {"command": "unwatch", "description": "取消分组上线通知"},
