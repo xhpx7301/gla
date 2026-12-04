@@ -858,6 +858,10 @@ class ExporterTest(unittest.TestCase):
                 command_call = request.call_args_list[methods.index("setMyCommands")]
                 commands = json.loads(command_call.args[2]["commands"])
                 self.assertEqual(commands[0], {"command": "start", "description": "显示主菜单"})
+                command_names = [command["command"] for command in commands]
+                traffic_notify_index = command_names.index("traffic_notify")
+                self.assertEqual(command_names[traffic_notify_index + 1:traffic_notify_index + 5],
+                                 ["help", "commands", "status", "id"])
                 self.assertIn({"command": "id", "description": "显示您的 Telegram ID"}, commands)
                 bot.handle_message({"chat": {"id": 999}, "from": {"id": 77}, "text": "/id"})
                 self.assertIn("77", request.call_args.args[2]["text"])
